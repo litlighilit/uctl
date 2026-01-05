@@ -6,7 +6,7 @@ import std/osproc
 import std/paths
 from std/strutils import stripLineEnd, parseInt, parseFloat,
   formatFloat, FloatFormatMode,
-  rsplit
+  rsplit, join
 import std/critbits
 import std/macros
 
@@ -22,19 +22,24 @@ type
   Accessor = ref object of RootObj
     writable: bool
 
-  PathAccessor = ref object of Accessor
+  AccessorAux = ref object of Accessor
+
+  PathAccessor = ref object of AccessorAux
     root: Path
     nameCur, nameFull: string ## subpath based on `root`
   PathFbAccessor = ref object of PathAccessor
     nameCurPercentFallback: string
   
-  CmdAccessor = ref object of Accessor
+  CmdAccessor = ref object of AccessorAux
     getCmd: proc (): string
     setCmd: proc (val: string)
 
+  RangeError* = object of ValueError
+    max: int
+
 template notImpl = doAssert false, "not implemented"
 template emptyn: NimNode = newEmptyNode()
-macro parNotImpl(def) =
+macro parentNotImpl(def) =
   result = newStmtList()
   var
     parParams = def.params.copyNimTree
@@ -48,35 +53,15 @@ macro parNotImpl(def) =
   result.add parImpl
   result.add def
 
-template read[T](t: typedesc[T]; path: string): T =
-  var s = readFile(path)
-  s.stripLineEnd
-  `parse t` s
-
-using self: PathAccessor
-
-template path[T: PathAccessor](self: T, attr: untyped): Path = self.root/Path(self.`name attr`)
-template genGet(attr; T=int, Self=PathAccessor){.dirty.} =
-  proc attr*(self: Self): T = read(T, $self.path(attr))
-
-genGet cur
-genGet full
-genGet curPercentFallback, float, PathFbAccessor
-
-const NeverWriteErrMsg = "the value cannot be set"
-type
-  PermissionError* = object of OSError
-
-const PermErrMsg* = "No enough permission. you may need to rerun via `sudo` or root"
-proc `cur=`*(self; val: int) =
-  assert self.writable, NeverWriteErrMsg
-  var f: File
-  try:
-    f = open($self.path(cur), fmWrite)
-  except IOError:
-    raise newException(PermissionError, PermErrMsg)
-  f.write val
-  f.close()
+using self: AccessorAux
+method cur*(self): int{.base.} = notImpl()
+method full*(self: AccessorAux): int{.base.} = notImpl()
+proc checkValInRange(self; val: int) =
+  if val < 0 or val > self.full:
+    let exc = newException(RangeError, "value out of range")
+    exc.max = self.full
+    raise exc
+method `cur=`*(self: AccessorAux; val: int){.base.} = notImpl()
 
 method `%=`*(self; per: float){.base.} =
   ## set by percent,
@@ -86,19 +71,55 @@ method `%=`*(self; per: float){.base.} =
   self.cur = v
 
 method `%`*(self): float{.base.} = self.cur / self.full
+
+
+method `$$`*(self): string {.parentNotImpl.} =
+  (%self * 100).formatFloat(ffDecimal, 1) & "%"
+
+method `$$=`*(self; sval: string) {.parentNotImpl.} =
+  let val = parseUnit(sval, proc (): float = %self)
+  self %= val
+
+template read[T](t: typedesc[T]; path: string): T =
+  var s = readFile(path)
+  s.stripLineEnd
+  `parse t` s
+
+
+template path[T: PathAccessor](self: T, attr: untyped): Path = self.root/Path(self.`name attr`)
+template genGetMeth(attr; T:untyped=int, Self=PathAccessor){.dirty.} =
+  method attr*(self: Self): T = read(T, $self.path(attr))
+template genGet(attr; T:untyped=int, Self=PathAccessor){.dirty.} =
+  proc attr*(self: Self): T = read(T, $self.path(attr))
+
+genGetMeth cur
+genGetMeth full
+genGet curPercentFallback, float, PathFbAccessor
+
+const NeverWriteErrMsg = "the value cannot be set"
+type
+  PermissionError* = object of OSError
+
+const PermErrMsg* = "No enough permission. you may need to rerun via `sudo` or root"
+
+using self: PathAccessor
+method `cur=`*(self; val: int) =
+  self.checkValInRange(val)
+  assert self.writable, NeverWriteErrMsg
+  var f: File
+  try:
+    f = open($self.path(cur), fmWrite)
+  except IOError:
+    raise newException(PermissionError, PermErrMsg)
+  f.write val
+  f.close()
+
 method `%`*(self: PathFbAccessor): float =
   ## get percent
   try:
     procCall(%PathAccessor(self))
   except IOError:
     self.curPercentFallback / 100
-
-method `$$`*(self): string {.parNotImpl.} =
-  (%self * 100).formatFloat(ffDecimal, 1) & "%"
-
-method `$$=`*(self; sval: string) {.parNotImpl.} =
-  let val = parseUnit(sval, proc (): float = %self)
-  self %= val
 
 method `$$`*(self: CmdAccessor): string = self.getCmd()
 method `$$=`*(self: CmdAccessor; sval: string) = self.setCmd(sval)
@@ -165,6 +186,42 @@ proc chkExec(cmd: string): string =
     raise newException(OSError, cmd.repr & " failed: " & $tup)
   result = tup.output
 
+const VCPFeatureBrightness = "0x10" # VCP code for brightness
+type
+  ExtraBriAccessor = ref object of AccessorAux
+    cmdPre = "ddcutil --terse "
+    displayId: int = 1
+    fullCache: int
+
+using self: ExtraBriAccessor
+proc cmd(self; subcmd: string, args: varargs[string]): string =
+  self.cmdPre & " --display " & $self.displayId & ' ' & subcmd & ' ' & args.join(" ")
+
+proc getExtraBriValue(self): tuple[cur, full: string] =
+  var res = chkExec(self.cmd("getvcp", VCPFeatureBrightness))
+  res.stripLineEnd
+  # e.g.
+  # VCP 10 C 2 100
+  let arr = res.rsplit(' ', 2)
+  result.cur = arr[1]
+  result.full = arr[2]
+
+method full(self: ExtraBriAccessor): int =
+  if self.fullCache > 0:
+    return self.fullCache
+  let t = self.getExtraBriValue()
+  result = parseInt t.full
+  self.fullCache = result
+
+method cur(self: ExtraBriAccessor): int =
+  let t = self.getExtraBriValue()
+  result = parseInt t.cur
+
+method `cur=`(self: ExtraBriAccessor; val: int) =
+  self.checkValInRange(val)
+  let ret = chkExec(self.cmd("setvcp", VCPFeatureBrightness, $val))
+  assert ret == ""
+
 proc getFontSizeRepr: string =
   result = chkExec("showconsolefont --info")
   result.stripLineEnd
@@ -184,6 +241,9 @@ genAccPair (getCmdt, setCmdt):
     setCmd: setCmdt,
     writable: true
   )
+genAccPair (T): T(
+  writable: true
+)
 
 let
   Key2AccGetter = toCritBitTree [
@@ -191,7 +251,8 @@ let
     # BAT1 for most laptops; BAT0 for some; battery for Android (no perm if non-root; contains multi-subdir; has only `capacity`)
     accPair(brightness, "backlight", ["acpi_video", "*_backlight"],  "brightness", "max_brightness"),
     # acpi_video for ATI's; intel_backlight for intel's
-    accPair(font, getFontSizeRepr, setFontSize)
+    accPair(font, getFontSizeRepr, setFontSize),
+    accPair(ebrightness, ExtraBriAccessor)
   ]
 template loopAvailCmdsByIt*(cb) =
   bind Key2AccGetter, keys
@@ -205,6 +266,7 @@ type
     csUnknown = "unknown cmd is given"
     csNeverSet = NeverWriteErrMsg
     csPerm = PermErrMsg
+    csOutOfRange = "value out of range"
 
   CmdExecRes* = object
     case status*: CmdStatus
@@ -213,7 +275,7 @@ type
     of csAmbig:
       matches*: seq[string]
     else:
-      discard
+      errMsg*: string
 
 const DefVal = ""
 proc isDefVal(f: string): bool = f == ""
@@ -224,8 +286,10 @@ proc exec*(subcmd: string, val = DefVal, flags: openArray[string]=[]): CmdExecRe
   for (k, v) in Key2AccGetter.pairsWithPrefix subcmd:
     matches.add v
     matchesCmd.add k
-  template retStatus(st: CmdStatus) =
-    return CmdExecRes(status: st)
+  template retStatus(st: CmdStatus; terrMsg) =
+    return CmdExecRes(status: st, errMsg: terrMsg)
+  template retStatus(st: CmdStatus{atom}) =
+    retStatus(st, $st)
   case matches.len
   of 0:
     retStatus csUnknown
@@ -244,6 +308,9 @@ proc exec*(subcmd: string, val = DefVal, flags: openArray[string]=[]): CmdExecRe
         acc $$= val
       except PermissionError:
         retStatus csPerm
+      except RangeError as e:
+        retStatus csOutOfRange, $csOutOfRange &
+          " (for value: " & val & "). Valid range: 0 .. " & $(e.max) & "%"
   else:
     return CmdExecRes(
       status: csAmbig,

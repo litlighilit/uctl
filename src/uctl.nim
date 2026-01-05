@@ -8,8 +8,8 @@ proc exitWithHelp() =
 
 proc chkErr(res: CmdExecRes) =
   case res.status
-  of csUnavail, csUnknown, csNeverSet, csPerm:
-    quit $res.status
+  of csUnavail, csUnknown, csNeverSet, csPerm, csOutOfRange:
+    quit res.errMsg
   of csAmbig:
     quit $res.status & ". Available matches: " & $res.matches
   of csSucc:
