@@ -9,6 +9,9 @@ from std/strutils import stripLineEnd, parseInt, parseFloat,
   rsplit, join
 import std/critbits
 import std/macros
+import std/strtabs
+
+export strtabs
 
 import ./units
 
@@ -20,6 +23,7 @@ else:
 
 type
   Accessor = ref object of RootObj
+    conf: StringTableRef
     writable: bool
 
   AccessorAux = ref object of Accessor
@@ -206,19 +210,34 @@ proc getExtraBriValue(self): tuple[cur, full: string] =
   result.cur = arr[1]
   result.full = arr[2]
 
+proc setupCfg(self) =
+  if self.conf == nil: return
+
+  var disp: string
+  template get(k) =
+    disp = self.conf.getOrDefault(k, disp)
+  get"d"
+  get"display"
+  if disp == "": return
+  else: self.conf = nil
+  self.displayId = parseInt disp
+
 method full(self: ExtraBriAccessor): int =
   if self.fullCache > 0:
     return self.fullCache
+  self.setupCfg
   let t = self.getExtraBriValue()
   result = parseInt t.full
   self.fullCache = result
 
 method cur(self: ExtraBriAccessor): int =
+  self.setupCfg
   let t = self.getExtraBriValue()
   result = parseInt t.cur
 
 method `cur=`(self: ExtraBriAccessor; val: int) =
   self.checkValInRange(val)
+  self.setupCfg
   let ret = chkExec(self.cmd("setvcp", VCPFeatureBrightness, $val))
   assert ret == ""
 
@@ -280,7 +299,7 @@ type
 const DefVal = ""
 proc isDefVal(f: string): bool = f == ""
 
-proc exec*(subcmd: string, val = DefVal, flags: openArray[string]=[]): CmdExecRes =
+proc exec*(subcmd: string, val = DefVal, conf: StringTableRef=nil): CmdExecRes =
   var matches: seq[typeof(Key2AccGetter[""])]
   var matchesCmd: seq[string]
   for (k, v) in Key2AccGetter.pairsWithPrefix subcmd:
@@ -298,6 +317,7 @@ proc exec*(subcmd: string, val = DefVal, flags: openArray[string]=[]): CmdExecRe
     if opt.isNil:
       retStatus csUnavail
     let acc = opt
+    acc.conf = conf
     if val.isDefVal:
       result.res = $$acc
     else:

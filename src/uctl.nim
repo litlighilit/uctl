@@ -1,6 +1,6 @@
 
 import ./uctl/[util, help]
-import std/cmdline
+import std/parseopt
 
 proc exitWithHelp() =
   priHelp()
@@ -16,19 +16,31 @@ proc chkErr(res: CmdExecRes) =
     discard
 
 when isMainModule:
-  let argn = paramCount()
-  if argn == 0:
-    exitWithHelp()
-  let subCmd = paramStr(1)
+  var conf = newStringTable(modeStyleInsensitive)
+  var args: seq[string] = @[]
+  for (kind, k, v) in getopt(shortNoVal = {'h', '?'}, longNoVal = @["help"]):
+    case kind
+    of cmdLongOption, cmdShortOption:
+      if k in ["-h", "--help", "-?"]:
+        exitWithHelp()
+      conf[k] = v
+    of cmdArgument:
+      args.add k
+    else: doAssert false, "unreachable"
+  let argn = args.len
+  let subCmd = args[0]
   proc query(): string =
     let res = exec(subCmd)
     res.chkErr
     res.res
-  if subCmd in ["-h", "--help", "-?"]:
+  case argn
+  of 0:
     exitWithHelp()
-  if argn == 2:
-    let sval = paramStr(2)
-    let res = exec(subCmd, sval)
-    res.chkErr
-  else:  # argn == 1
+  of 1:
     echo query()
+  of 2:
+    let sval = args[1]
+    let res = exec(subCmd, sval, conf)
+    res.chkErr
+  else:
+    quit("too many arguments")
