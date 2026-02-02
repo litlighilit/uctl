@@ -1,4 +1,5 @@
 
+import std/strutils
 import ./uctl/[util, help]
 import std/parseopt
 
@@ -20,9 +21,20 @@ when isMainModule:
   var args: seq[string] = @[]
   for (kind, k, v) in getopt(shortNoVal = {'h', '?'}, longNoVal = @["help"]):
     case kind
-    of cmdLongOption, cmdShortOption:
-      if k in ["-h", "--help", "-?"]:
+    of cmdLongOption:
+      if k == "help":
         exitWithHelp()
+      conf[k] = v
+    of cmdShortOption:
+      assert k.len == 1
+      let kc = k[0]
+      if kc in {'h', '?'}:
+        exitWithHelp()
+      # if is like `-1%`
+      if kc in {'0'..'9', '.'} and
+          v.strip(chars={'%'}, leading=false).allCharsInSet {'0'..'9', '.'}:
+        args.add '-' & kc & v
+        continue
       conf[k] = v
     of cmdArgument:
       args.add k
