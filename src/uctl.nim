@@ -49,7 +49,11 @@ when isMainModule:
   of 0:
     exitWithHelp()
   of 1:
-    echo query()
+    template myecho(s: string) =
+      # XXX: nim 1.6.14 has bug that cannot compile if using `echo query()`
+      stdout.write s
+      stdout.write '\n'
+    myecho query()
   of 2:
     let sval = args[1]
     let res = exec(subCmd, sval, conf)

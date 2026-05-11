@@ -1,5 +1,10 @@
 
 from std/parseutils import parseFloat
+when NimMajor == 1:
+  proc parseFloat(s: openArray[char], res: var float): int =
+    var str = newString(s.len)
+    for i, c in s: str[i] = c
+    parseutils.parseFloat(str, res)
 
 proc myParseFloat(sval: openArray[char]): float =
   let L = parseFloat(sval, result)

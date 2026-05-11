@@ -3,7 +3,10 @@ static:assert defined(linux), "This module is only for Linux platform"
 import std/options
 import std/os
 import std/osproc
-import std/paths
+when NimMajor > 1:
+  import std/paths
+else:
+  type Path = string
 from std/strutils import stripLineEnd, parseInt, parseFloat,
   formatFloat, FloatFormatMode,
   rsplit, join
@@ -193,9 +196,14 @@ proc chkExec(cmd: string): string =
 const VCPFeatureBrightness = "0x10" # VCP code for brightness
 type
   ExtraBriAccessor = ref object of AccessorAux
-    cmdPre = "ddcutil --terse "
-    displayId: int = 1
+    cmdPre: string
+    displayId: int
     fullCache: int
+
+proc newExtraBriAccessor*(): ExtraBriAccessor =
+  new result
+  result.cmdPre = "ddcutil --terse "
+  result.displayId = 1 
 
 using self: ExtraBriAccessor
 proc cmd(self; subcmd: string, args: varargs[string]): string =
@@ -260,9 +268,9 @@ genAccPair (getCmdt, setCmdt):
     setCmd: setCmdt,
     writable: true
   )
-genAccPair (T): T(
-  writable: true
-)
+genAccPair (T):
+  result = `new T`()
+  result.writable = true
 
 let
   Key2AccGetter = toCritBitTree [
